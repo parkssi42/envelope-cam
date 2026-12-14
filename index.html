@@ -85,6 +85,7 @@ button:disabled{opacity:.4}
   <h2>저장·설정</h2>
   <p id="sum"></p>
   <button id="zip" class="main">ZIP으로 저장</button>
+  <div id="parts" style="display:grid;gap:8px"></div>
   <button id="share">공유 (드라이브·카톡)</button>
   <div id="prog"></div>
   <p>촬영 대기 시간 (봉투를 놓고 찍힐 때까지)</p>
@@ -116,7 +117,7 @@ button:disabled{opacity:.4}
 {
 const $ = id => document.getElementById(id);
 const v = $('v');
-const W = 80, H = 60, N = W * H;
+let W = 54, H = 96, N = W * H;
 const small = document.createElement('canvas'); small.width = W; small.height = H;
 const sctx = small.getContext('2d', { willReadFrequently: true });
 const big = document.createElement('canvas');
@@ -126,7 +127,9 @@ const SENS = [[0.012, 0.10], [0.006, 0.05], [0.003, 0.025]];
 const PIX = 22;            // 픽셀 밝기 차이 기준
 const cfg = load('cfg', { delay: 1000, sens: 1 });
 
-let bg = null, prev = null, lastShot = null;
+let bg = null, prev = null, lastShot = null, paperMode = true, bgPaper = 0;
+const PAPER = 0.35;        // 틀 안 흰 종이 비율이 이 이상이면 봉투로 봄
+const SKIN = 0.06;         // 틀 안에 손(살색)이 이 이상이면 기다림
 let stillSince = 0, armed = true, paused = true, running = false;
 let audio = null, lock = null, photos = [];
 
@@ -192,20 +195,48 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) keepAwake(); });
 
+// 점선 틀의 위치 (영상 대비 비율)
+function guide() {
+  const vw = v.videoWidth || 9, vh = v.videoHeight || 16;
+  const gh = Math.min(0.9, 0.9 * vw * 2.2 / vh), gw = gh * vh / 2.2 / vw;
+  return { x: (1 - gw) / 2, y: (1 - gh) / 2, w: gw, h: gh };
+}
+function sizeSmall() {
+  const vw = v.videoWidth, vh = v.videoHeight; if (!vw) return;
+  const k = 96 / Math.max(vw, vh);
+  W = Math.max(8, Math.round(vw * k)); H = Math.max(8, Math.round(vh * k)); N = W * H;
+  small.width = W; small.height = H; bg = prev = lastShot = null;
+}
 function grab() {
   sctx.drawImage(v, 0, 0, W, H);
   const d = sctx.getImageData(0, 0, W, H).data, g = new Uint8Array(N);
-  for (let i = 0, j = 0; i < N; i++, j += 4) g[i] = (d[j] * 3 + d[j + 1] * 6 + d[j + 2]) / 10;
-  return g;
+  const r = guide(), x0 = Math.floor(r.x * W), x1 = Math.ceil((r.x + r.w) * W), y0 = Math.floor(r.y * H), y1 = Math.ceil((r.y + r.h) * H);
+  let inside = 0, paper = 0, skin = 0;
+  for (let i = 0, j = 0; i < N; i++, j += 4) {
+    const R = d[j], G = d[j + 1], B = d[j + 2], L = (R * 3 + G * 6 + B) / 10;
+    g[i] = L;
+    const x = i % W, y = (i / W) | 0;
+    if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
+    inside++;
+    const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+    if (L > 140 && mx - mn < 45) paper++;
+    else if (bg && Math.abs(L - bg.g[i]) > PIX && R > 95 && G > 40 && B > 20 && R > G && R > B && R - mn > 15 && R - G > 12) skin++;
+  }
+  return { g, paper: paper / inside, skin: skin / inside };
 }
-function diff(a, b) { let n = 0; for (let i = 0; i < N; i++) if (Math.abs(a[i] - b[i]) > PIX) n++; return n / N; }
+function diff(a, b) { a = a.g; b = b.g; if (a.length !== b.length) return 1; let n = 0; for (let i = 0; i < N; i++) if (Math.abs(a[i] - b[i]) > PIX) n++; return n / N; }
 
 async function shoot(manual) {
   const w = v.videoWidth, h = v.videoHeight;
   if (!w) return;
-  big.width = w; big.height = h;
-  big.getContext('2d').drawImage(v, 0, 0, w, h);
-  const blob = await new Promise(r => big.toBlob(r, 'image/jpeg', 0.88));
+  // 점선 틀보다 조금 넓게 잘라 봉투 부분만 저장 (긴 변 최대 1800px)
+  const r = guide(), ex = r.w * 0.2, ey = r.h * 0.04;
+  const sx = Math.max(0, (r.x - ex) * w), sy = Math.max(0, (r.y - ey) * h);
+  const sw = Math.min(w - sx, (r.w + 2 * ex) * w), sh = Math.min(h - sy, (r.h + 2 * ey) * h);
+  const k = Math.min(1, 1800 / Math.max(sw, sh));
+  big.width = Math.round(sw * k); big.height = Math.round(sh * k);
+  big.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, big.width, big.height);
+  const blob = await new Promise(r => big.toBlob(r, 'image/jpeg', 0.82));
   const no = (photos.length ? Math.max(...photos.map(p => p.no)) : 0) + 1;
   try { await put({ no, at: Date.now(), day: today(), manual: !!manual, blob }); }
   catch { status('저장 실패', '휴대폰 저장 공간을 확인해 주세요'); beep(300, 400); return; }
@@ -219,25 +250,34 @@ function loop(t) {
   requestAnimationFrame(loop);
   if (!running || paused || !v.videoWidth || t - tick < 120) return;
   tick = t;
+  if (v.videoWidth && (v.videoWidth > v.videoHeight) !== (W > H)) sizeSmall();
   const g = grab();
   const [mv, nw] = SENS[cfg.sens];
   const motion = prev ? diff(g, prev) : 1;
   prev = g;
-  if (!bg) { bg = g; return; }
+  const bar = $('meter').firstChild, pct = Math.round(g.paper * 100);
+  if (!bg) {
+    bg = g; bgPaper = g.paper; paperMode = bgPaper < 0.25;
+    status('대기 중', paperMode ? '빈 책상을 기억했습니다' : '책상이 밝아 봉투 색 인식은 끄고 변화로만 찍습니다');
+    return;
+  }
   const fromBg = diff(g, bg), fromLast = lastShot ? diff(g, lastShot) : 1;
+  const present = paperMode ? g.paper >= PAPER : fromBg >= nw;
+  const tag = paperMode ? ` · 봉투 인식 ${pct}%` : '';
   if (motion > mv) {
     stillSince = t;
     if (!armed && fromLast > nw) armed = true;
-    $('meter').firstChild.style.width = '0';
-    status('움직임 감지', armed ? '봉투를 놓고 손을 떼 주세요' : '이미 찍은 봉투입니다');
+    bar.style.width = '0';
+    status('움직임 감지', (armed ? '봉투를 놓고 손을 떼 주세요' : '이미 찍은 봉투입니다') + tag);
     return;
   }
   // 정지 상태
-  if (fromBg < nw) { lastShot = null; armed = true; $('meter').firstChild.style.width = '0'; status('대기 중', '빈 책상입니다. 봉투를 놓아 주세요'); return; }
-  if (!armed || fromLast < nw) { armed = false; $('meter').firstChild.style.width = '0'; status('찍은 봉투', '다음 봉투를 놓아 주세요'); return; }
+  if (!present) { lastShot = null; armed = true; stillSince = t; bar.style.width = '0'; status('봉투 없음', '점선 틀 안에 봉투를 놓아 주세요' + tag); return; }
+  if (!armed || fromLast < nw) { armed = false; bar.style.width = '0'; status('찍은 봉투', '다음 봉투를 놓아 주세요' + tag); return; }
+  if (g.skin > SKIN) { stillSince = t; bar.style.width = '0'; status('손이 보입니다', '손을 틀 밖으로 빼 주세요' + tag); return; }
   const p = Math.min(1, (t - stillSince) / cfg.delay);
-  $('meter').firstChild.style.width = (p * 100) + '%';
-  status('멈춤 확인 중', '그대로 두세요');
+  bar.style.width = (p * 100) + '%';
+  status('봉투 확인 중', '그대로 두세요' + tag);
   if (p >= 1) { armed = false; lastShot = g; shoot(false); }
 }
 
@@ -275,7 +315,9 @@ function seg(id, key) {
 seg('delay', 'delay'); seg('sens', 'sens');
 $('more').onclick = () => {
   const days = [...new Set(photos.map(p => p.day))].join(', ');
-  $('sum').textContent = photos.length ? `사진 ${photos.length}장 (${days})` : '아직 찍은 사진이 없습니다';
+  const mb = photos.reduce((a, p) => a + p.blob.size, 0) / 1048576;
+  $('sum').textContent = photos.length ? `사진 ${photos.length}장, ${mb.toFixed(1)}MB (${days})` : '아직 찍은 사진이 없습니다';
+  $('parts').innerHTML = '';
   $('prog').textContent = '';
   $('menu').classList.add('on');
 };
@@ -295,34 +337,55 @@ $('clear').onclick = async () => {
   await wipe(); lastShot = null; armed = true; await refresh(); $('sum').textContent = '아직 찍은 사진이 없습니다';
 };
 
-async function makeZip() {
+const PART = 25 * 1048576;  // Claude에 올리기 좋게 ZIP 하나를 25MB 이하로 나눔
+function split() {
+  const out = []; let cur = [], size = 0;
+  for (const p of photos) { if (cur.length && size + p.blob.size > PART) { out.push(cur); cur = []; size = 0; } cur.push(p); size += p.blob.size; }
+  if (cur.length) out.push(cur);
+  return out;
+}
+async function makeZip(list, i, n) {
   if (!window.JSZip) throw new Error('압축 도구를 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.');
   const z = new JSZip();
-  photos.forEach(p => {
+  list.forEach(p => {
     const t = new Date(p.at), hm = String(t.getHours()).padStart(2, '0') + String(t.getMinutes()).padStart(2, '0') + String(t.getSeconds()).padStart(2, '0');
     z.file(`${p.day}_${String(p.no).padStart(3, '0')}_${hm}${p.manual ? '_수동' : ''}.jpg`, p.blob);
   });
   const blob = await z.generateAsync({ type: 'blob', compression: 'STORE' }, m => $('prog').textContent = `압축 중 ${Math.round(m.percent)}%`);
-  const day = photos[0].day;
-  return new File([blob], `봉투사진_${day}_${photos.length}장.zip`, { type: 'application/zip' });
+  const a = list[0].no, b = list[list.length - 1].no;
+  const name = n > 1 ? `봉투사진_${list[0].day}_${i}of${n}_${a}-${b}번.zip` : `봉투사진_${list[0].day}_${list.length}장.zip`;
+  return new File([blob], name, { type: 'application/zip' });
+}
+function download(f) {
+  const u = URL.createObjectURL(f), a = document.createElement('a');
+  a.href = u; a.download = f.name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
 }
 $('zip').onclick = async () => {
   if (!photos.length) return;
-  try {
-    const f = await makeZip(), u = URL.createObjectURL(f), a = document.createElement('a');
-    a.href = u; a.download = f.name; document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(u), 60000);
-    $('prog').textContent = `${f.name} 저장했습니다 (${(f.size / 1048576).toFixed(1)}MB). 내 파일 > 다운로드에서 찾을 수 있습니다.`;
-  } catch (e) { $('prog').textContent = e.message || String(e); }
+  const parts = split(), box = $('parts');
+  box.innerHTML = '';
+  if (parts.length > 1) $('prog').textContent = `용량이 커서 ${parts.length}개로 나눴습니다. 하나씩 눌러 저장해 주세요.`;
+  parts.forEach((list, k) => {
+    const btn = document.createElement('button');
+    btn.textContent = parts.length > 1 ? `${k + 1}번째 ZIP (${list[0].no}~${list[list.length - 1].no}번)` : `ZIP 저장 (${list.length}장)`;
+    btn.onclick = async () => {
+      try { const f = await makeZip(list, k + 1, parts.length); download(f); btn.textContent += ' ✓'; $('prog').textContent = `${f.name} 저장 (${(f.size / 1048576).toFixed(1)}MB). 내 파일 > 다운로드`; }
+      catch (e) { $('prog').textContent = e.message || String(e); }
+    };
+    box.append(btn);
+  });
+  if (parts.length === 1) box.firstChild.click();
 };
 $('share').onclick = async () => {
   if (!photos.length) return;
   try {
-    const f = await makeZip();
-    if (!navigator.canShare || !navigator.canShare({ files: [f] })) throw new Error('이 브라우저는 파일 공유를 지원하지 않습니다. ZIP으로 저장을 써 주세요.');
-    await navigator.share({ files: [f], title: f.name });
+    const parts = split(), files = [];
+    for (let k = 0; k < parts.length; k++) files.push(await makeZip(parts[k], k + 1, parts.length));
+    if (!navigator.canShare || !navigator.canShare({ files })) throw new Error('이 브라우저는 파일 공유를 지원하지 않습니다. ZIP으로 저장을 써 주세요.');
+    await navigator.share({ files, title: files[0].name });
     $('prog').textContent = '공유했습니다.';
-  } catch (e) { if (e.name !== 'AbortError') $('prog').textContent = e.message || String(e); else $('prog').textContent = ''; }
+  } catch (e) { $('prog').textContent = e.name === 'AbortError' ? '' : (e.message || String(e)); }
 };
 
 function fit() {
@@ -331,7 +394,7 @@ function fit() {
   const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight), vw = v.videoWidth * k, vh = v.videoHeight * k;
   g.style.height = (Math.min(vh * 0.9, vw * 0.9 * 2.2)) + 'px';
 }
-v.addEventListener('loadedmetadata', fit); addEventListener('resize', fit);
+v.addEventListener('loadedmetadata', () => { sizeSmall(); fit(); }); addEventListener('resize', fit);
 refresh();
 requestAnimationFrame(loop);
 }
