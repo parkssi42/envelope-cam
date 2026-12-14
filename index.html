@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>봉투 자동 촬영</title>
+<meta name="theme-color" content="#00463c">
+<style>
+:root{--bg:#00463c;--ink:#fff;--lime:#e6f5c8;--coral:#ff6f59}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;color:var(--ink);font:17px/1.4 "Inter",system-ui,"Noto Sans KR",sans-serif;overflow:hidden;user-select:none}
+#app{position:fixed;inset:0;display:grid;grid-template-rows:auto 1fr auto;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--bg)}
+#count{font-size:44px;font-weight:800;line-height:1;color:var(--lime);font-variant-numeric:tabular-nums}
+#status{flex:1;font-size:18px;font-weight:600}
+#status small{display:block;font-weight:400;opacity:.8;font-size:14px}
+#stage{position:relative;overflow:hidden;background:#111}
+video{width:100%;height:100%;object-fit:contain;display:block}
+#guide{position:absolute;left:50%;top:50%;height:86%;aspect-ratio:1/2.2;max-width:90%;transform:translate(-50%,-50%);border:3px dashed rgba(230,245,200,.8);border-radius:10px;pointer-events:none}
+#guide span{position:absolute;left:0;right:0;top:.4em;text-align:center;font-size:14px;color:var(--lime);text-shadow:0 0 4px #000}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .35s}
+#flash.on{opacity:.85;transition:none}
+#meter{position:absolute;left:10px;right:10px;bottom:10px;height:12px;border-radius:6px;background:rgba(0,0,0,.5);overflow:hidden}
+#meter i{display:block;height:100%;width:0;background:var(--lime);transition:width .12s}
+#last{position:absolute;right:10px;top:10px;width:30%;max-width:220px;border:3px solid var(--lime);border-radius:8px;display:none;background:#000}
+#last img{width:100%;display:block;border-radius:5px}
+#last b{position:absolute;left:6px;top:4px;font-size:15px;background:rgba(0,0,0,.6);padding:0 6px;border-radius:4px}
+footer{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:8px;background:var(--bg)}
+button{font:inherit;font-weight:700;font-size:18px;min-height:64px;border:0;border-radius:14px;background:#fff;color:#00463c;padding:6px}
+button:focus-visible{outline:4px solid var(--coral);outline-offset:2px}
+button.main{background:var(--lime)}
+button.warn{background:var(--coral);color:#fff}
+button:disabled{opacity:.4}
+#start{position:absolute;inset:0;display:grid;place-content:center;gap:18px;padding:24px;text-align:center;background:var(--bg)}
+#start h1{margin:0;font-size:36px;line-height:1.1}
+#start p{margin:0;max-width:30em;opacity:.9}
+#start button{font-size:26px;min-height:96px;padding:0 40px;background:var(--lime)}
+#err{color:var(--coral);font-weight:700}
+.sheet{position:absolute;inset:0;background:rgba(0,0,0,.85);display:none;place-content:center;padding:20px;z-index:5}
+.sheet.on{display:grid}
+.card{background:var(--bg);border-radius:18px;padding:20px;display:grid;gap:12px;width:min(460px,92vw)}
+.card h2{margin:0;font-size:24px}
+.card p{margin:0}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.seg button.sel{background:var(--lime);outline:3px solid #fff}
+#prog{font-size:15px;opacity:.9}
+@media (orientation:landscape) and (max-height:520px){
+ #app{grid-template-columns:1fr 210px;grid-template-rows:auto 1fr}
+ header{grid-column:1/3}
+ footer{grid-template-columns:1fr 1fr;align-content:start;overflow:auto}
+ button{min-height:56px;font-size:16px}
+}
+@media (prefers-reduced-motion:reduce){#flash,#meter i{transition:none}}
+</style>
+</head>
+<body>
+<div id="app">
+ <header>
+  <div id="count">0</div>
+  <div id="status">준비 중<small>카메라를 켜 주세요</small></div>
+ </header>
+ <div id="stage">
+  <video id="v" playsinline muted></video>
+  <div id="guide"><span>봉투를 이 안에 세로로</span></div>
+  <div id="flash"></div>
+  <div id="last"><b></b><img alt="마지막 촬영"></div>
+  <div id="meter"><i></i></div>
+  <div id="start">
+   <h1>봉투 자동 촬영</h1>
+   <p>휴대폰을 세로로 거치대에 고정해 책상을 내려다보게 한 뒤, 책상을 비운 상태에서 시작을 눌러 주세요. 봉투를 놓고 손을 떼면 잠시 뒤 자동으로 찍힙니다.</p>
+   <button id="go">시작</button>
+   <p id="err"></p>
+  </div>
+ </div>
+ <footer>
+  <button id="pause" disabled>일시정지</button>
+  <button id="shoot" class="main" disabled>수동 촬영</button>
+  <button id="undo" disabled>한 장 삭제</button>
+  <button id="more">저장·설정</button>
+ </footer>
+</div>
+
+<div class="sheet" id="menu">
+ <div class="card">
+  <h2>저장·설정</h2>
+  <p id="sum"></p>
+  <button id="zip" class="main">ZIP으로 저장</button>
+  <button id="share">공유 (드라이브·카톡)</button>
+  <div id="prog"></div>
+  <p>촬영 대기 시간 (봉투를 놓고 찍힐 때까지)</p>
+  <div class="seg" id="delay">
+   <button data-v="600">빠름</button><button data-v="1000">보통</button><button data-v="1600">느림</button>
+  </div>
+  <p>변화 감도 (작은 봉투가 잘 안 찍히면 높게)</p>
+  <div class="seg" id="sens">
+   <button data-v="0">낮게</button><button data-v="1">보통</button><button data-v="2">높게</button>
+  </div>
+  <button id="rebg">빈 책상 다시 기억</button>
+  <button id="clear" class="warn">사진 모두 지우기</button>
+  <button id="close">닫기</button>
+ </div>
+</div>
+
+<div class="sheet" id="ask">
+ <div class="card">
+  <h2 id="askT"></h2>
+  <p id="askP"></p>
+  <div class="seg" style="grid-template-columns:1fr 1fr">
+   <button id="askNo">취소</button><button id="askYes" class="warn">지우기</button>
+  </div>
+ </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const v = $('v');
+const W = 80, H = 60, N = W * H;
+const small = document.createElement('canvas'); small.width = W; small.height = H;
+const sctx = small.getContext('2d', { willReadFrequently: true });
+const big = document.createElement('canvas');
+
+// 감도 프리셋: [움직임 판정 픽셀 비율, 새 장면 판정 픽셀 비율]
+const SENS = [[0.012, 0.10], [0.006, 0.05], [0.003, 0.025]];
+const PIX = 22;            // 픽셀 밝기 차이 기준
+const cfg = load('cfg', { delay: 1000, sens: 1 });
+
+let bg = null, prev = null, lastShot = null;
+let stillSince = 0, armed = true, paused = true, running = false;
+let audio = null, lock = null, photos = [];
+
+function load(k, d) { try { return Object.assign(d, JSON.parse(localStorage.getItem(k)) || {}); } catch { return d; } }
+function save() { try { localStorage.setItem('cfg', JSON.stringify(cfg)); } catch {} }
+function today() { const d = new Date(); return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0'); }
+
+// ---------- 저장소 (IndexedDB) ----------
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((ok, no) => {
+    const r = indexedDB.open('envcam', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('p', { keyPath: 'id', autoIncrement: true });
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+  return dbp;
+}
+async function tx(mode, fn) {
+  const d = await db();
+  return new Promise((ok, no) => { const t = d.transaction('p', mode); const s = t.objectStore('p'); const r = fn(s); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error); });
+}
+const put = rec => tx('readwrite', s => s.add(rec));
+const del = id => tx('readwrite', s => s.delete(id));
+const wipe = () => tx('readwrite', s => s.clear());
+const all = () => tx('readonly', s => s.getAll());
+
+async function refresh() {
+  try { photos = (await all()) || []; } catch { photos = photos || []; }
+  $('count').textContent = photos.length;
+  $('undo').disabled = !photos.length;
+  const p = photos[photos.length - 1];
+  const box = $('last');
+  if (p) { box.style.display = 'block'; const u = URL.createObjectURL(p.blob); const im = box.querySelector('img'); im.onload = () => URL.revokeObjectURL(u); im.src = u; box.querySelector('b').textContent = p.no; }
+  else box.style.display = 'none';
+}
+
+// ---------- 피드백 ----------
+function beep(f = 1200, ms = 120) {
+  try {
+    if (!audio) return;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = f; g.gain.value = 0.25; o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + ms / 1000);
+  } catch {}
+}
+function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
+function flash() { const f = $('flash'); f.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on'))); }
+function status(a, b) { $('status').innerHTML = ''; $('status').append(a); const s = document.createElement('small'); s.textContent = b || ''; $('status').append(s); }
+
+// ---------- 카메라 ----------
+async function startCam() {
+  const tries = [
+    { video: { facingMode: { exact: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false },
+    { video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+    { video: true, audio: false }
+  ];
+  let err;
+  for (const c of tries) { try { v.srcObject = await navigator.mediaDevices.getUserMedia(c); await v.play(); return; } catch (e) { err = e; } }
+  throw err;
+}
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && running) keepAwake(); });
+
+function grab() {
+  sctx.drawImage(v, 0, 0, W, H);
+  const d = sctx.getImageData(0, 0, W, H).data, g = new Uint8Array(N);
+  for (let i = 0, j = 0; i < N; i++, j += 4) g[i] = (d[j] * 3 + d[j + 1] * 6 + d[j + 2]) / 10;
+  return g;
+}
+function diff(a, b) { let n = 0; for (let i = 0; i < N; i++) if (Math.abs(a[i] - b[i]) > PIX) n++; return n / N; }
+
+async function shoot(manual) {
+  const w = v.videoWidth, h = v.videoHeight;
+  if (!w) return;
+  big.width = w; big.height = h;
+  big.getContext('2d').drawImage(v, 0, 0, w, h);
+  const blob = await new Promise(r => big.toBlob(r, 'image/jpeg', 0.88));
+  const no = (photos.length ? Math.max(...photos.map(p => p.no)) : 0) + 1;
+  try { await put({ no, at: Date.now(), day: today(), manual: !!manual, blob }); }
+  catch { status('저장 실패', '휴대폰 저장 공간을 확인해 주세요'); beep(300, 400); return; }
+  flash(); beep(); buzz(80);
+  await refresh();
+  status(`${no}번 찍었습니다`, '다음 봉투를 놓아 주세요');
+}
+
+let tick = 0;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (!running || paused || !v.videoWidth || t - tick < 120) return;
+  tick = t;
+  const g = grab();
+  const [mv, nw] = SENS[cfg.sens];
+  const motion = prev ? diff(g, prev) : 1;
+  prev = g;
+  if (!bg) { bg = g; return; }
+  const fromBg = diff(g, bg), fromLast = lastShot ? diff(g, lastShot) : 1;
+  if (motion > mv) {
+    stillSince = t;
+    if (!armed && fromLast > nw) armed = true;
+    $('meter').firstChild.style.width = '0';
+    status('움직임 감지', armed ? '봉투를 놓고 손을 떼 주세요' : '이미 찍은 봉투입니다');
+    return;
+  }
+  // 정지 상태
+  if (fromBg < nw) { lastShot = null; armed = true; $('meter').firstChild.style.width = '0'; status('대기 중', '빈 책상입니다. 봉투를 놓아 주세요'); return; }
+  if (!armed || fromLast < nw) { armed = false; $('meter').firstChild.style.width = '0'; status('찍은 봉투', '다음 봉투를 놓아 주세요'); return; }
+  const p = Math.min(1, (t - stillSince) / cfg.delay);
+  $('meter').firstChild.style.width = (p * 100) + '%';
+  status('멈춤 확인 중', '그대로 두세요');
+  if (p >= 1) { armed = false; lastShot = g; shoot(false); }
+}
+
+$('go').onclick = async () => {
+  $('err').textContent = '';
+  try { audio = new (window.AudioContext || window.webkitAudioContext)(); await audio.resume(); } catch {}
+  try { await startCam(); }
+  catch (e) { $('err').textContent = '카메라를 열 수 없습니다. 브라우저의 카메라 권한을 허용해 주세요. (' + (e && e.name || e) + ')'; return; }
+  $('start').style.display = 'none';
+  running = true; paused = false; bg = null; prev = null; lastShot = null; armed = true;
+  ['pause', 'shoot'].forEach(id => $(id).disabled = false);
+  keepAwake(); beep(900, 80); buzz(40);
+  status('대기 중', '빈 책상을 기억했습니다');
+};
+$('pause').onclick = () => {
+  paused = !paused;
+  $('pause').textContent = paused ? '다시 시작' : '일시정지';
+  if (paused) status('일시정지', '다시 시작을 누르면 이어서 찍습니다');
+  else { prev = null; stillSince = performance.now(); }
+};
+$('shoot').onclick = () => { const g = grab(); lastShot = g; armed = false; shoot(true); };
+$('undo').onclick = async () => {
+  const p = photos[photos.length - 1]; if (!p) return;
+  await del(p.id); lastShot = null; armed = false; beep(500, 150); buzz([40, 60, 40]);
+  await refresh(); status(`${p.no}번 삭제`, '봉투를 다시 놓으면 다시 찍습니다');
+};
+
+// ---------- 메뉴 ----------
+function seg(id, key) {
+  const box = $(id);
+  const paint = () => box.querySelectorAll('button').forEach(b => b.classList.toggle('sel', +b.dataset.v === cfg[key]));
+  box.onclick = e => { const b = e.target.closest('button'); if (!b) return; cfg[key] = +b.dataset.v; save(); paint(); };
+  paint();
+}
+seg('delay', 'delay'); seg('sens', 'sens');
+$('more').onclick = () => {
+  const days = [...new Set(photos.map(p => p.day))].join(', ');
+  $('sum').textContent = photos.length ? `사진 ${photos.length}장 (${days})` : '아직 찍은 사진이 없습니다';
+  $('prog').textContent = '';
+  $('menu').classList.add('on');
+};
+$('close').onclick = () => $('menu').classList.remove('on');
+$('rebg').onclick = () => { bg = null; lastShot = null; armed = true; $('menu').classList.remove('on'); status('대기 중', '빈 책상을 다시 기억했습니다'); };
+
+function ask(t, p) {
+  return new Promise(ok => {
+    $('askT').textContent = t; $('askP').textContent = p; $('ask').classList.add('on');
+    $('askYes').onclick = () => { $('ask').classList.remove('on'); ok(true); };
+    $('askNo').onclick = () => { $('ask').classList.remove('on'); ok(false); };
+  });
+}
+$('clear').onclick = async () => {
+  if (!photos.length) return;
+  if (!await ask('사진을 모두 지울까요?', `${photos.length}장이 지워집니다. ZIP으로 저장했는지 먼저 확인해 주세요.`)) return;
+  await wipe(); lastShot = null; armed = true; await refresh(); $('sum').textContent = '아직 찍은 사진이 없습니다';
+};
+
+async function makeZip() {
+  if (!window.JSZip) throw new Error('압축 도구를 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.');
+  const z = new JSZip();
+  photos.forEach(p => {
+    const t = new Date(p.at), hm = String(t.getHours()).padStart(2, '0') + String(t.getMinutes()).padStart(2, '0') + String(t.getSeconds()).padStart(2, '0');
+    z.file(`${p.day}_${String(p.no).padStart(3, '0')}_${hm}${p.manual ? '_수동' : ''}.jpg`, p.blob);
+  });
+  const blob = await z.generateAsync({ type: 'blob', compression: 'STORE' }, m => $('prog').textContent = `압축 중 ${Math.round(m.percent)}%`);
+  const day = photos[0].day;
+  return new File([blob], `봉투사진_${day}_${photos.length}장.zip`, { type: 'application/zip' });
+}
+$('zip').onclick = async () => {
+  if (!photos.length) return;
+  try {
+    const f = await makeZip(), u = URL.createObjectURL(f), a = document.createElement('a');
+    a.href = u; a.download = f.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+    $('prog').textContent = `${f.name} 저장했습니다 (${(f.size / 1048576).toFixed(1)}MB). 내 파일 > 다운로드에서 찾을 수 있습니다.`;
+  } catch (e) { $('prog').textContent = e.message || String(e); }
+};
+$('share').onclick = async () => {
+  if (!photos.length) return;
+  try {
+    const f = await makeZip();
+    if (!navigator.canShare || !navigator.canShare({ files: [f] })) throw new Error('이 브라우저는 파일 공유를 지원하지 않습니다. ZIP으로 저장을 써 주세요.');
+    await navigator.share({ files: [f], title: f.name });
+    $('prog').textContent = '공유했습니다.';
+  } catch (e) { if (e.name !== 'AbortError') $('prog').textContent = e.message || String(e); else $('prog').textContent = ''; }
+};
+
+function fit() {
+  const g = $('guide'), r = v.getBoundingClientRect(), s = $('stage').getBoundingClientRect();
+  if (!v.videoWidth) return;
+  const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight), vw = v.videoWidth * k, vh = v.videoHeight * k;
+  g.style.height = (Math.min(vh * 0.9, vw * 0.9 * 2.2)) + 'px';
+}
+v.addEventListener('loadedmetadata', fit); addEventListener('resize', fit);
+refresh();
+requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
