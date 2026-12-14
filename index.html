@@ -96,6 +96,10 @@ button:disabled{opacity:.4}
   <div class="seg" id="sens">
    <button data-v="0">낮게</button><button data-v="1">보통</button><button data-v="2">높게</button>
   </div>
+  <p>찍힐 때 번호 읽어 주기</p>
+  <div class="seg" id="voice" style="grid-template-columns:1fr 1fr">
+   <button data-v="1">켜기</button><button data-v="0">끄기</button>
+  </div>
   <button id="rebg">빈 책상 다시 기억</button>
   <button id="clear" class="warn">사진 모두 지우기</button>
   <button id="close">닫기</button>
@@ -125,7 +129,7 @@ const big = document.createElement('canvas');
 // 감도 프리셋: [움직임 판정 픽셀 비율, 새 장면 판정 픽셀 비율]
 const SENS = [[0.012, 0.10], [0.006, 0.05], [0.003, 0.025]];
 const PIX = 22;            // 픽셀 밝기 차이 기준
-const cfg = load('cfg', { delay: 1000, sens: 1 });
+const cfg = load('cfg', { delay: 1000, sens: 1, voice: 1 });
 
 let bg = null, prev = null, lastShot = null, paperMode = true, bgPaper = 0;
 const PAPER = 0.35;        // 틀 안 흰 종이 비율이 이 이상이면 봉투로 봄
@@ -174,6 +178,9 @@ function beep(f = 1200, ms = 120) {
     o.frequency.value = f; g.gain.value = 0.25; o.connect(g); g.connect(audio.destination);
     o.start(); o.stop(audio.currentTime + ms / 1000);
   } catch {}
+}
+function say(t) {
+  try { if (!cfg.voice || !window.speechSynthesis) return; const u = new SpeechSynthesisUtterance(t); u.lang = 'ko-KR'; u.rate = 1.2; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch {}
 }
 function buzz(p) { try { navigator.vibrate && navigator.vibrate(p); } catch {} }
 function flash() { const f = $('flash'); f.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => f.classList.remove('on'))); }
@@ -240,7 +247,7 @@ async function shoot(manual) {
   const no = (photos.length ? Math.max(...photos.map(p => p.no)) : 0) + 1;
   try { await put({ no, at: Date.now(), day: today(), manual: !!manual, blob }); }
   catch { status('저장 실패', '휴대폰 저장 공간을 확인해 주세요'); beep(300, 400); return; }
-  flash(); beep(); buzz(80);
+  flash(); beep(); buzz(80); say(`${no}번`);
   await refresh();
   status(`${no}번 찍었습니다`, '다음 봉투를 놓아 주세요');
 }
@@ -289,7 +296,7 @@ $('go').onclick = async () => {
   $('start').style.display = 'none';
   running = true; paused = false; bg = null; prev = null; lastShot = null; armed = true;
   ['pause', 'shoot'].forEach(id => $(id).disabled = false);
-  keepAwake(); beep(900, 80); buzz(40);
+  keepAwake(); beep(900, 80); buzz(40); say('시작합니다');
   status('대기 중', '빈 책상을 기억했습니다');
 };
 $('pause').onclick = () => {
@@ -312,7 +319,7 @@ function seg(id, key) {
   box.onclick = e => { const b = e.target.closest('button'); if (!b) return; cfg[key] = +b.dataset.v; save(); paint(); };
   paint();
 }
-seg('delay', 'delay'); seg('sens', 'sens');
+seg('delay', 'delay'); seg('sens', 'sens'); seg('voice', 'voice');
 $('more').onclick = () => {
   const days = [...new Set(photos.map(p => p.day))].join(', ');
   const mb = photos.reduce((a, p) => a + p.blob.size, 0) / 1048576;
